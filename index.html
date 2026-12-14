@@ -368,6 +368,10 @@ svg.ico-fill { fill: currentColor; stroke: currentColor; }
         <div style="font-size:11.5px;color:var(--muted);">모바일 실시간 워크스페이스</div>
       </div>
     </div>
+    <div id="lock-url-wrap" class="prop">
+      <label>Apps Script 웹 앱 URL (.../exec)</label>
+      <input id="lock-url-in" type="text" placeholder="https://script.google.com/macros/s/.../exec" onkeydown="if(event.key==='Enter') unlockWithToken()" />
+    </div>
     <div class="prop">
       <label>보안 토큰 (SYNC_TOKEN · 1회 입력 후 자동 기억)</label>
       <input id="lock-token-in" type="password" placeholder="yuksung-workos-2026" onkeydown="if(event.key==='Enter') unlockWithToken()" />
@@ -509,13 +513,121 @@ function fallbackCopy(txt, msg) {
   document.body.removeChild(ta);
 }
 
-function gsCall(fnName, ...args) {
-  return new Promise((resolve, reject) => {
-    google.script.run
-      .withSuccessHandler(resolve)
-      .withFailureHandler(err => reject(new Error(err && err.message ? err.message : String(err))))
-      [fnName](...args);
+let WEBAPP_URL = "";
+
+function isInsideAppsScript() {
+  return !!(window.google && window.google.script && window.google.script.run);
+}
+
+async function fetchBridge(payload) {
+  const targetUrl = (WEBAPP_URL || "").trim();
+  if (!targetUrl) throw new Error("Apps Script 웹 앱 URL(.../exec)을 먼저 입력해 주세요.");
+  const resp = await fetch(targetUrl, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(payload)
   });
+  const txt = await resp.text();
+  let obj = null;
+  try { obj = JSON.parse(txt); } catch (e) {
+    if (txt.toLowerCase().includes("accounts.google.com") || txt.toLowerCase().includes("<html")) {
+      throw new Error("Apps Script 배포 권한을 '모든 사용자'로 설정했는지 확인해 주세요.");
+    }
+    throw new Error("응답 형식 오류: " + txt.slice(0, 100));
+  }
+  if (!obj || !obj.ok) {
+    const err = new Error((obj && obj.error) || "연결 실패");
+    if (obj && obj.conflict) err.conflictData = obj;
+    throw err;
+  }
+  return obj;
+}
+
+function gsCall(fnName, ...args) {
+  if (isInsideAppsScript()) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(err => reject(new Error(err && err.message ? err.message : String(err))))
+        [fnName](...args);
+    });
+  }
+  const tok = args[0] || "";
+  if (fnName === "mobileBootstrap") {
+    return fetchBridge({ action: "pull", token: tok }).then(r => ({
+      ok: true,
+      sheet_name: r.sheet_name || "육성푸드_업무허브_DB",
+      sheet_url: "",
+      today: new Date().toISOString().slice(0, 10),
+      sheet_hash: r.sheet_hash || "",
+      has_gemini_key: false,
+      data: r.data,
+      options: {
+        brands: ["손정보쌈", "팔각도", "팔팔호랑이보쌈", "공통", "호랭이반점", "볶음당"],
+        countries: ["국내", "인도네시아", "말레이시아", "베트남", "해외공통"],
+        areas: ["메뉴개발(R&D)", "해외정산·계약·가맹", "원가·매뉴얼·현장", "보고·협업", "기타업무"],
+        statuses: ["할 일", "진행중", "회신·입금대기", "완료"],
+        priorities: ["상", "중", "하"]
+      },
+      server_time: (r.server_time || "").slice(11, 16)
+    }));
+  }
+  if (fnName === "mobileSaveData") {
+    return fetchBridge({
+      action: "push",
+      token: tok,
+      data: args[1],
+      expected_hash: args[2] || "",
+      force: !!args[3]
+    }).then(r => ({
+      ok: true,
+      sheet_hash: r.sheet_hash || "",
+      server_time: (r.server_time || "").slice(11, 16)
+    })).catch(err => {
+      if (err && err.conflictData) return err.conflictData;
+      throw err;
+    });
+  }
+  if (fnName === "mobileQuickAdd") {
+    const rawText = String(args[1] || "").trim();
+    const defBucket = args[2] || "실행";
+    const defFocus = !!args[3];
+    const isBacklog = /백로그|아이디어|후보|나중에/.test(rawText);
+    const bucket = isBacklog ? "백로그" : defBucket;
+    const focus = !isBacklog && (/오늘|긴급/.test(rawText) || defFocus);
+    let brand = "공통";
+    if (/팔팔|호랑이보쌈|삼겹보쌈/.test(rawText)) brand = "팔팔호랑이보쌈";
+    else if (/손정|보쌈|칼국수|막국수|쭈꾸미|굴|꽃게|과메기|김치/.test(rawText)) brand = "손정보쌈";
+    if (/팔각도|인도네시아|인니|말레이|베트남|샤알람|퍼시픽|롯데몰|미딩|타오디엔|로열티|인보이스|원천세/.test(rawText)) brand = "팔각도";
+    let country = "국내";
+    if (/인도네시아|인니|퍼시픽|롯데몰|ISMAYA/.test(rawText)) country = "인도네시아";
+    else if (/말레이시아|말레이|샤알람|Hextar/.test(rawText)) country = "말레이시아";
+    else if (/베트남|미딩|타오디엔/.test(rawText)) country = "베트남";
+    else if (/해외/.test(rawText)) country = "해외공통";
+
+    const tStr = new Date().toISOString().slice(0, 10);
+    const maxNum = (DB.tasks || []).reduce((m, x) => {
+      const s = String(x.id || "");
+      if (s.startsWith("T-")) { const n = parseInt(s.slice(2), 10); if (!isNaN(n) && n > m) return n; }
+      return m;
+    }, 0);
+    const newTask = {
+      id: "T-" + String(maxNum + 1).padStart(3, "0"),
+      bucket, focus,
+      title: rawText.replace(/^(?:오늘|내일|모레|긴급|백로그)\s*/, "").trim() || rawText,
+      brand, country,
+      area: country !== "국내" ? "해외정산·계약·가맹" : "메뉴개발(R&D)",
+      status: "할 일", priority: "중", due_date: "",
+      status_updated: tStr, link: "", memo: "", done_date: "", subtasks: []
+    };
+    DB.tasks = DB.tasks || [];
+    DB.tasks.unshift(newTask);
+    return fetchBridge({ action: "push", token: tok, data: DB, expected_hash: SHEET_HASH, force: false }).then(r => {
+      SHEET_HASH = r.sheet_hash || SHEET_HASH;
+      return { ok: true, task: newTask, data: DB, sheet_hash: SHEET_HASH, server_time: (r.server_time || "").slice(11, 16) };
+    });
+  }
+  throw new Error("이 기능은 PC WorkOS 또는 Apps Script 직접 실행에서 지원됩니다.");
 }
 
 function setSyncState(mode, label) {
@@ -542,8 +654,21 @@ function matchScope(country) {
 async function boot() {
   applyTheme((() => { try { return localStorage.getItem("workos_m_theme") || "light"; } catch (e) { return "light"; } })());
   let savedTok = "";
-  try { savedTok = localStorage.getItem("workos_m_token") || ""; } catch (e) {}
-  if (savedTok) {
+  let savedUrl = "";
+  try {
+    savedTok = localStorage.getItem("workos_m_token") || "";
+    savedUrl = localStorage.getItem("workos_m_webapp_url") || "";
+  } catch (e) {}
+
+  const urlWrap = document.getElementById("lock-url-wrap");
+  const urlIn = document.getElementById("lock-url-in");
+  const tokIn = document.getElementById("lock-token-in");
+  if (urlWrap) urlWrap.style.display = isInsideAppsScript() ? "none" : "block";
+  if (urlIn && savedUrl) urlIn.value = savedUrl;
+  if (tokIn && savedTok) tokIn.value = savedTok;
+  WEBAPP_URL = savedUrl;
+
+  if (savedTok && (isInsideAppsScript() || savedUrl)) {
     TOKEN = savedTok;
     const ok = await loadFromServer(true);
     if (ok) return;
@@ -553,18 +678,28 @@ async function boot() {
 }
 
 async function unlockWithToken() {
+  const urlIn = document.getElementById("lock-url-in");
   const inp = document.getElementById("lock-token-in");
   const btn = document.getElementById("lock-btn");
   const errEl = document.getElementById("lock-err");
+
+  if (!isInsideAppsScript() && urlIn) {
+    WEBAPP_URL = (urlIn.value || "").trim();
+  }
   TOKEN = (inp.value || "").trim();
   errEl.textContent = "";
   btn.disabled = true; btn.textContent = "연결 중...";
   const ok = await loadFromServer(false);
   btn.disabled = false; btn.textContent = "접속하기";
   if (ok) {
-    try { localStorage.setItem("workos_m_token", TOKEN); } catch (e) {}
+    try {
+      localStorage.setItem("workos_m_token", TOKEN);
+      if (WEBAPP_URL) localStorage.setItem("workos_m_webapp_url", WEBAPP_URL);
+    } catch (e) {}
   } else {
-    errEl.textContent = "보안 토큰이 일치하지 않습니다.";
+    errEl.textContent = isInsideAppsScript()
+      ? "보안 토큰이 일치하지 않습니다."
+      : "URL 또는 보안 토큰을 다시 확인해 주세요. (Apps Script 배포 권한 '모든 사용자' 필수)";
   }
 }
 
