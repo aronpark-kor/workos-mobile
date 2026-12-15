@@ -450,7 +450,10 @@ const SVG = {
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
-  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>'
 };
 const ico = (n, s = 16, fill = false) => `<svg class="ico ${fill ? "ico-fill" : ""}" width="${s}" height="${s}" viewBox="0 0 24 24">${SVG[n] || ""}</svg>`;
 const esc = s => String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -461,12 +464,14 @@ let SHEET_URL = "";
 let HAS_GEMINI = false;
 let TODAY = "";
 let YM_NOW = "";
-let DB = { tasks: [], routines: [], links: [], quick_memo: "", report_logs: [] };
+let DB = { tasks: [], routines: [], links: [], accounts: [], quick_memo: "", report_logs: [] };
 let OPTIONS = { brands: [], countries: [], areas: [], statuses: [], priorities: [] };
 
 const ST = {
   tab: "focus",        // focus | active | waiting | routines | more
-  moreView: "menu",    // menu | backlog | schedule | memo
+  moreView: "menu",    // menu | backlog | schedule | memo | accounts
+  accQuery: "",
+  revealedPw: {},
   scope: "all",        // all | domestic | overseas
   conflict: false,
   conflictMsg: "",
@@ -684,9 +689,10 @@ async function boot() {
             statuses: ["할 일", "진행중", "회신·입금대기", "완료"],
             priorities: ["상", "중", "하"]
           };
-          TODAY = new Date().toISOString().slice(0, 10);
-          YM_NOW = TODAY.slice(0, 7);
+          TODAY = cached.today || new Date().toISOString().slice(0, 10);
+          YM_NOW = cached.ym_now || TODAY.slice(0, 7);
           SHEET_HASH = cached.sheet_hash || "";
+          SHEET_URL = cached.sheet_url || "";
           document.getElementById("lock-screen").style.display = "none";
           document.getElementById("app-shell").style.display = "flex";
           setSyncState("saving", "동기화중");
@@ -756,7 +762,7 @@ async function loadFromServer(silent = false) {
     ST.conflictMsg = "";
 
     try {
-      localStorage.setItem("workos_m_cache_db", JSON.stringify({ data: DB, options: OPTIONS, sheet_hash: SHEET_HASH }));
+      localStorage.setItem("workos_m_cache_db", JSON.stringify({ data: DB, options: OPTIONS, sheet_hash: SHEET_HASH, today: TODAY, ym_now: YM_NOW, sheet_url: SHEET_URL }));
     } catch (e) {}
     document.getElementById("lock-screen").style.display = "none";
     document.getElementById("app-shell").style.display = "flex";
@@ -789,7 +795,7 @@ async function flushSave(force = false) {
     if (res && res.ok) {
       SHEET_HASH = res.sheet_hash || SHEET_HASH;
       try {
-        localStorage.setItem("workos_m_cache_db", JSON.stringify({ data: DB, options: OPTIONS, sheet_hash: SHEET_HASH }));
+        localStorage.setItem("workos_m_cache_db", JSON.stringify({ data: DB, options: OPTIONS, sheet_hash: SHEET_HASH, today: TODAY, ym_now: YM_NOW, sheet_url: SHEET_URL }));
       } catch (e) {}
       ST.conflict = false;
       ST.conflictMsg = "";
@@ -1075,6 +1081,52 @@ function renderBody() {
     return;
   }
 
+  if (ST.moreView === "accounts") {
+    const allAcc = DB.accounts || [];
+    const q = (ST.accQuery || "").trim().toLowerCase();
+    const filtered = allAcc.filter(a => !q || `${a.service} ${a.username} ${a.note} ${a.category}`.toLowerCase().includes(q));
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <button class="btn btn-xs" onclick="ST.moreView='menu';renderBody()">← 더보기 메뉴</button>
+        <button class="btn btn-xs btn-primary" onclick="openAccountSheet('')">+ 계정 추가</button>
+      </div>
+      <div class="quick-bar" style="margin-bottom:10px;">
+        <input class="quick-in" type="text" value="${esc(ST.accQuery)}" placeholder="사이트명 · 아이디 · 메모 검색..." oninput="ST.accQuery=this.value;renderBody()" />
+      </div>
+      <div class="grp">
+        <div class="grp-hdr"><span>회사 계정 정보 (${filtered.length}/${allAcc.length})</span><span>터치해 수정</span></div>
+        ${filtered.length ? `
+          <div class="list-card">
+            ${filtered.map(a => {
+              const rev = !!ST.revealedPw[a.id];
+              return `
+                <div class="r-row" onclick="openAccountSheet('${a.id}')" style="cursor:pointer;flex-direction:column;gap:7px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:6px;">
+                    <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                      <span class="pill p-neutral">${esc(a.category)}</span>
+                      <strong style="font-size:13.5px;color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.service)}</strong>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      <span style="font-size:10.5px;color:var(--muted);">${esc(a.updated_at || "")}</span>
+                      ${a.url ? `<a href="${esc(a.url)}" target="_blank" onclick="event.stopPropagation()" style="color:var(--emerald);padding:2px;">${ico("ext", 14)}</a>` : ""}
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;" onclick="event.stopPropagation()">
+                    <span class="pill p-neutral" style="font-family:ui-monospace,monospace;">ID: ${esc(a.username || "-")}</span>
+                    ${a.username ? `<button class="btn btn-xs" style="height:24px;padding:0 7px;" onclick="copyAccountCredMob('${a.id}','username')">ID복사</button>` : ""}
+                    <span class="pill p-neutral" style="font-family:ui-monospace,monospace;">PW: ${a.password ? (rev ? esc(a.password) : "••••••") : "-"}</span>
+                    ${a.password ? `<button class="btn btn-xs" style="height:24px;padding:0 6px;" onclick="ST.revealedPw['${a.id}']=!ST.revealedPw['${a.id}'];renderBody()">${ico(rev ? "eyeOff" : "eye", 12)}</button>` : ""}
+                    ${a.password ? `<button class="btn btn-xs btn-emerald" style="height:24px;padding:0 7px;" onclick="copyAccountCredMob('${a.id}','password')">PW복사</button>` : ""}
+                  </div>
+                  ${a.note ? `<div style="font-size:11.5px;color:var(--muted);">${esc(a.note)}</div>` : ""}
+                </div>`;
+            }).join("")}
+          </div>
+        ` : `<div class="empty-card">등록된 계정이 없거나 검색 결과가 없습니다.</div>`}
+      </div>`;
+    return;
+  }
+
   if (ST.moreView === "memo") {
     body.innerHTML = `
       <div style="margin-bottom:10px;"><button class="btn btn-xs" onclick="ST.moreView='menu';renderBody()">← 더보기 메뉴</button></div>
@@ -1095,8 +1147,9 @@ function renderBody() {
       <button class="more-tile" onclick="ST.moreView='schedule';renderBody()">${ico("calendar", 18)}<span>월간 통합 일정</span></button>
       <button class="more-tile" onclick="openReportSheet('daily')">${ico("file", 18)}<span>일일·주간 보고</span></button>
       <button class="more-tile" onclick="openEmailSheet()">${ico("mail", 18)}<span>해외 영문 메일</span></button>
+      <button class="more-tile" onclick="ST.moreView='accounts';renderBody()">${ico("key", 18)}<span>회사 계정 (${(DB.accounts || []).length})</span></button>
       <button class="more-tile" onclick="ST.moreView='memo';renderBody()">${ico("memo", 18)}<span>상시 퀵 메모</span></button>
-      <button class="more-tile" onclick="openLinksSheet()">${ico("ext", 18)}<span>자주 쓰는 링크</span></button>
+      <button class="more-tile" style="grid-column:span 2;" onclick="openLinksSheet()">${ico("ext", 18)}<span>자주 쓰는 실무 링크 바로가기</span></button>
     </div>
     <div class="list-card">
       <div class="t-row" onclick="openAiKeySheet()">
@@ -1264,6 +1317,110 @@ function deleteRoutineMobile(rid) {
   closeSheet();
   renderAll();
   toast("정기 정산 항목을 삭제했습니다");
+  scheduleSave();
+}
+
+function copyAccountCredMob(aid, field) {
+  const a = (DB.accounts || []).find(x => x.id === aid);
+  if (!a || !a[field]) return;
+  copyTxt(a[field], `${a.service} ${field === "username" ? "아이디" : "비밀번호"} 복사 완료`);
+}
+
+function openAccountSheet(aid) {
+  const isNew = !aid;
+  const a = isNew
+    ? { id: "", category: "사내·업무", service: "", url: "", username: "", password: "", updated_at: TODAY, note: "" }
+    : (DB.accounts || []).find(x => x.id === aid);
+  if (!a) return;
+  const cats = ["해외매출·정산", "사내·업무", "발주·유통", "기타"];
+  const hdr = `
+    <strong style="font-size:14.5px;">${isNew ? "새 회사 계정 추가" : "회사 계정 정보 수정"}</strong>
+    <div style="display:flex;gap:6px;">
+      ${!isNew ? `<button class="btn btn-xs btn-danger" onclick="deleteAccountMobile('${a.id}')">${ico("trash", 13)}</button>` : ""}
+      <button class="btn btn-xs" onclick="closeSheet()">${ico("close", 13)}</button>
+    </div>`;
+  const body = `
+    <div class="prop-grid">
+      <div class="prop">
+        <label>구분</label>
+        <select id="m-acc-cat">
+          ${cats.map(c => `<option value="${esc(c)}" ${c === a.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="prop">
+        <label>최근 비밀번호 변경일</label>
+        <input type="text" value="${esc(a.updated_at || TODAY)}" disabled style="background:var(--subtle);color:var(--muted);" />
+      </div>
+    </div>
+    <div class="prop">
+      <label>사이트 · 서비스명</label>
+      <input id="m-acc-svc" type="text" value="${esc(a.service)}" placeholder="예: FLOW 그룹웨어 / Superset" />
+    </div>
+    <div class="prop-grid">
+      <div class="prop">
+        <label>아이디 (ID)</label>
+        <input id="m-acc-id" type="text" value="${esc(a.username || "")}" />
+      </div>
+      <div class="prop">
+        <label>비밀번호 (PW)</label>
+        <input id="m-acc-pw" type="text" value="${esc(a.password || "")}" />
+      </div>
+    </div>
+    <div class="prop">
+      <label>로그인 URL (선택)</label>
+      <input id="m-acc-url" type="text" value="${esc(a.url || "")}" placeholder="https://..." />
+    </div>
+    <div class="prop">
+      <label>비고 · 메모 (선택)</label>
+      <input id="m-acc-note" type="text" value="${esc(a.note || "")}" placeholder="2차 인증, 담당자 등" />
+    </div>
+    <button class="btn btn-primary" style="width:100%;height:40px;margin-top:6px;" onclick="saveAccountMobile('${a.id}')">${isNew ? "계정 추가" : "수정 저장"}</button>`;
+  openSheet(hdr, body);
+}
+
+function saveAccountMobile(aid) {
+  const category = document.getElementById("m-acc-cat").value;
+  const service = (document.getElementById("m-acc-svc").value || "").trim();
+  const username = (document.getElementById("m-acc-id").value || "").trim();
+  const password = document.getElementById("m-acc-pw").value;
+  const url = (document.getElementById("m-acc-url").value || "").trim();
+  const note = (document.getElementById("m-acc-note").value || "").trim();
+  if (!service) { toast("사이트명을 입력하세요"); return; }
+
+  DB.accounts = DB.accounts || [];
+  if (!aid) {
+    const mx = DB.accounts.reduce((m, x) => {
+      const s = String(x.id || "");
+      if (s.startsWith("A-")) { const n = parseInt(s.slice(2), 10); if (!isNaN(n) && n > m) return n; }
+      return m;
+    }, 0);
+    DB.accounts.push({
+      id: "A-" + String(mx + 1).padStart(2, "0"),
+      category, service, url, username, password, updated_at: TODAY, note
+    });
+    toast("새 계정을 추가했습니다");
+  } else {
+    const target = DB.accounts.find(x => x.id === aid);
+    if (target) {
+      const pwChanged = target.password !== password;
+      target.category = category; target.service = service; target.url = url;
+      target.username = username; target.password = password; target.note = note;
+      if (pwChanged) target.updated_at = TODAY;
+    }
+    toast("계정 정보를 수정했습니다");
+  }
+  closeSheet();
+  renderAll();
+  scheduleSave();
+}
+
+function deleteAccountMobile(aid) {
+  const idx = (DB.accounts || []).findIndex(x => x.id === aid);
+  if (idx < 0) return;
+  DB.accounts.splice(idx, 1);
+  closeSheet();
+  renderAll();
+  toast("계정 정보를 삭제했습니다");
   scheduleSave();
 }
 
@@ -1565,6 +1722,18 @@ async function saveMobileAiKey(clear) {
     toast("저장 실패: " + e.message);
   }
 }
+
+
+let _lastMobVisSync = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && TOKEN && (isInsideAppsScript() || WEBAPP_URL)) {
+    const now = Date.now();
+    if (now - _lastMobVisSync > 15000) {
+      _lastMobVisSync = now;
+      loadFromServer(true);
+    }
+  }
+});
 
 boot();
 </script>
