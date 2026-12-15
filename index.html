@@ -670,6 +670,31 @@ async function boot() {
 
   if (savedTok && (isInsideAppsScript() || savedUrl)) {
     TOKEN = savedTok;
+    // Instant cache-first render (0ms) so app switching feels native
+    try {
+      const cachedRaw = localStorage.getItem("workos_m_cache_db");
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (cached && cached.data && Array.isArray(cached.data.tasks)) {
+          DB = cached.data;
+          OPTIONS = cached.options || {
+            brands: ["손정보쌈", "팔각도", "팔팔호랑이보쌈", "공통", "호랭이반점", "볶음당"],
+            countries: ["국내", "인도네시아", "말레이시아", "베트남", "해외공통"],
+            areas: ["메뉴개발(R&D)", "해외정산·계약·가맹", "원가·매뉴얼·현장", "보고·협업", "기타업무"],
+            statuses: ["할 일", "진행중", "회신·입금대기", "완료"],
+            priorities: ["상", "중", "하"]
+          };
+          TODAY = new Date().toISOString().slice(0, 10);
+          YM_NOW = TODAY.slice(0, 7);
+          SHEET_HASH = cached.sheet_hash || "";
+          document.getElementById("lock-screen").style.display = "none";
+          document.getElementById("app-shell").style.display = "flex";
+          setSyncState("saving", "동기화중");
+          renderAll();
+        }
+      }
+    } catch (e) {}
+
     const ok = await loadFromServer(true);
     if (ok) return;
   }
@@ -730,6 +755,9 @@ async function loadFromServer(silent = false) {
     ST.conflict = false;
     ST.conflictMsg = "";
 
+    try {
+      localStorage.setItem("workos_m_cache_db", JSON.stringify({ data: DB, options: OPTIONS, sheet_hash: SHEET_HASH }));
+    } catch (e) {}
     document.getElementById("lock-screen").style.display = "none";
     document.getElementById("app-shell").style.display = "flex";
     setSyncState("ok", res.server_time ? res.server_time.slice(0, 5) : "동기화됨");
@@ -760,6 +788,9 @@ async function flushSave(force = false) {
     const res = await gsCall("mobileSaveData", TOKEN, DB, SHEET_HASH, !!force);
     if (res && res.ok) {
       SHEET_HASH = res.sheet_hash || SHEET_HASH;
+      try {
+        localStorage.setItem("workos_m_cache_db", JSON.stringify({ data: DB, options: OPTIONS, sheet_hash: SHEET_HASH }));
+      } catch (e) {}
       ST.conflict = false;
       ST.conflictMsg = "";
       setSyncState("ok", res.server_time ? res.server_time.slice(0, 5) : "저장됨");
@@ -978,7 +1009,10 @@ function renderBody() {
     const dayNow = parseInt(TODAY.slice(8, 10), 10) || 1;
     body.innerHTML = banners + `
       <div class="grp">
-        <div class="grp-hdr"><span>${YM_NOW}월 해외 정기 정산 (매월 자동 리셋)</span><span>${DB.routines.filter(r=>r.last_done_ym===YM_NOW).length}/${DB.routines.length}</span></div>
+        <div class="grp-hdr">
+          <span>${YM_NOW}월 해외 정기 정산 (${DB.routines.filter(r=>r.last_done_ym===YM_NOW).length}/${DB.routines.length})</span>
+          <button class="btn btn-xs btn-primary" onclick="openRoutineSheet('')">+ 정산 추가</button>
+        </div>
         <div class="list-card">
           ${DB.routines.map(r => {
             const isDone = r.last_done_ym === YM_NOW;
@@ -989,15 +1023,15 @@ function renderBody() {
             else if (diff === 0) badge = `<span class="pill p-danger">오늘</span>`;
             else if (diff <= 3) badge = `<span class="pill p-warn">D-${diff}</span>`;
             return `
-              <div class="r-row">
-                <button class="chk-btn ${isDone ? "on" : ""}" onclick="toggleRoutineDone('${r.id}', ${!isDone})">${isDone ? ico("check", 12) : ""}</button>
+              <div class="r-row" onclick="openRoutineSheet('${r.id}')" style="cursor:pointer;">
+                <button class="chk-btn ${isDone ? "on" : ""}" onclick="event.stopPropagation();toggleRoutineDone('${r.id}', ${!isDone})">${isDone ? ico("check", 12) : ""}</button>
                 <div class="r-day">${r.day}일</div>
                 <div style="flex:1;min-width:0;">
                   <div style="font-size:13px;font-weight:600;${isDone ? "text-decoration:line-through;color:var(--faint);" : ""}">${esc(r.title)}</div>
                   <div style="display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;">
                     ${badge}
                     <span style="font-size:11.5px;color:var(--muted);">${esc(r.country)}</span>
-                    ${r.url ? `<a href="${esc(r.url)}" target="_blank" style="font-size:11.5px;color:var(--emerald);font-weight:700;text-decoration:none;">열기 ↗</a>` : ""}
+                    ${r.url ? `<a href="${esc(r.url)}" target="_blank" onclick="event.stopPropagation()" style="font-size:11.5px;color:var(--emerald);font-weight:700;text-decoration:none;">열기 ↗</a>` : ""}
                   </div>
                 </div>
               </div>`;
@@ -1147,6 +1181,89 @@ function toggleRoutineDone(id, done) {
   r.last_done_ym = done ? YM_NOW : "";
   renderAll();
   toast(done ? `${YM_NOW}월 정산 완료` : "체크 해제됨");
+  scheduleSave();
+}
+
+function openRoutineSheet(rid) {
+  const isNew = !rid;
+  const r = isNew ? { id: "", day: 25, country: "해외공통", title: "", url: "", note: "", last_done_ym: "" } : DB.routines.find(x => x.id === rid);
+  if (!r) return;
+  const countries = ["인도네시아", "말레이시아", "베트남", "해외공통", "국내"];
+  const hdr = `
+    <strong style="font-size:14.5px;">${isNew ? "새 해외 정기 정산 추가" : "해외 정기 정산 수정"}</strong>
+    <div style="display:flex;gap:6px;">
+      ${!isNew ? `<button class="btn btn-xs btn-danger" onclick="deleteRoutineMobile('${r.id}')">${ico("trash", 13)}</button>` : ""}
+      <button class="btn btn-xs" onclick="closeSheet()">${ico("close", 13)}</button>
+    </div>`;
+  const body = `
+    <div class="prop-grid">
+      <div class="prop">
+        <label>매월 반복일 (1~31일)</label>
+        <input id="m-rt-day" type="number" min="1" max="31" value="${r.day}" />
+      </div>
+      <div class="prop">
+        <label>국가</label>
+        <select id="m-rt-country">
+          ${countries.map(c => `<option value="${esc(c)}" ${c === r.country ? "selected" : ""}>${esc(c)}</option>`).join("")}
+        </select>
+      </div>
+    </div>
+    <div class="prop">
+      <label>정기 정산 업무명</label>
+      <input id="m-rt-title" type="text" value="${esc(r.title)}" placeholder="예: [인도네시아] 로열티 외화 입금 확인" />
+    </div>
+    <div class="prop">
+      <label>관련 링크 URL (선택)</label>
+      <input id="m-rt-url" type="text" value="${esc(r.url || "")}" placeholder="https://..." />
+    </div>
+    <div class="prop">
+      <label>비고 · 메모 (선택)</label>
+      <input id="m-rt-note" type="text" value="${esc(r.note || "")}" placeholder="예: 서울외환중개 전월 말일 환율 적용" />
+    </div>
+    <button class="btn btn-primary" style="width:100%;height:40px;margin-top:6px;" onclick="saveRoutineMobile('${r.id}')">${isNew ? "추가하기" : "수정 저장"}</button>`;
+  openSheet(hdr, body);
+}
+
+function saveRoutineMobile(rid) {
+  const day = Math.max(1, Math.min(31, parseInt(document.getElementById("m-rt-day").value, 10) || 1));
+  const country = document.getElementById("m-rt-country").value;
+  const title = (document.getElementById("m-rt-title").value || "").trim();
+  const url = (document.getElementById("m-rt-url").value || "").trim();
+  const note = (document.getElementById("m-rt-note").value || "").trim();
+  if (!title) { toast("정기 정산 업무명을 입력하세요"); return; }
+
+  DB.routines = DB.routines || [];
+  if (!rid) {
+    const mx = DB.routines.reduce((m, x) => {
+      const s = String(x.id || "");
+      if (s.startsWith("R-")) { const n = parseInt(s.slice(2), 10); if (!isNaN(n) && n > m) return n; }
+      return m;
+    }, 0);
+    DB.routines.push({
+      id: "R-" + String(mx + 1).padStart(2, "0"),
+      day, country, title, url, last_done_ym: "", note
+    });
+    toast("새 정기 정산을 추가했습니다");
+  } else {
+    const target = DB.routines.find(x => x.id === rid);
+    if (target) {
+      target.day = day; target.country = country; target.title = title; target.url = url; target.note = note;
+    }
+    toast("정기 정산을 수정했습니다");
+  }
+  DB.routines.sort((a, b) => Number(a.day) - Number(b.day));
+  closeSheet();
+  renderAll();
+  scheduleSave();
+}
+
+function deleteRoutineMobile(rid) {
+  const idx = (DB.routines || []).findIndex(x => x.id === rid);
+  if (idx < 0) return;
+  DB.routines.splice(idx, 1);
+  closeSheet();
+  renderAll();
+  toast("정기 정산 항목을 삭제했습니다");
   scheduleSave();
 }
 
